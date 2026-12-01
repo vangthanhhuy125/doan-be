@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Put, Delete, Body, Param } from '@nestjs/common';
+import { Controller, Get, Post, Put, Delete, Body, Param, Query } from '@nestjs/common';
 import { PermissionsService } from './permissions.service';
 
 @Controller('permissions')
@@ -6,8 +6,8 @@ export class PermissionsController {
   constructor(private readonly permissionsService: PermissionsService) {}
 
   @Get()
-  async getAll() {
-    return await this.permissionsService.getAll();
+  async getAll(@Query('scope') scope?: string) {
+    return await this.permissionsService.getAll(scope);
   }
 
   @Get(':id')

@@ -7,33 +7,69 @@ import { ChangePasswordDto } from './dto/change-password.dto';
 
 @Injectable()
 export class UsersService {
+  private async resolveClpiAccessByAccountOrUser(db: any, userDoc: any, accDoc: any) {
+    let account = accDoc;
+    if (!account && userDoc) {
+      const uid = String(userDoc._id);
+      const conds: any[] = [{ user_id: uid }, { nhan_su_id: uid }, { personnel_id: uid }];
+      if (ObjectId.isValid(uid)) {
+        const oid = new ObjectId(uid);
+        conds.push({ user_id: oid }, { nhan_su_id: oid }, { personnel_id: oid });
+      }
+      if (userDoc.username) conds.push({ username: userDoc.username });
+      account = await db.collection('Accounts').findOne({ $or: conds });
+    }
+
+    const clpiGroupId = account?.clpi_group_id || account?.clpiGroupId || userDoc?.clpi_group_id || null;
+    let clpiGroup: any = null;
+
+    if (clpiGroupId) {
+      const gidStr = String(clpiGroupId);
+      const gConds: any[] = [{ _id: gidStr }, { id: gidStr }, { key: gidStr }];
+      if (ObjectId.isValid(gidStr)) {
+        gConds.push({ _id: new ObjectId(gidStr) });
+      }
+      clpiGroup = await db.collection('Permissions').findOne({ $or: gConds });
+    }
+
+    return {
+      clpi_group_id: clpiGroupId ? String(clpiGroupId) : null,
+      clpi_group_name: clpiGroup?.name || account?.clpi_group_name || '',
+      clpi_permissions: Array.isArray(clpiGroup?.permissions) ? clpiGroup.permissions : [],
+    };
+  }
+
   async getProfile(userId: string) {
     try {
       const { db } = await connectToDatabase();
-      
+
       const isObjectId = ObjectId.isValid(userId);
       const queryId = isObjectId ? new ObjectId(userId) : null;
 
       const userMatchConditions: any[] = [
         { student_id: userId },
         { user_id: userId },
-        { username: userId }
+        { username: userId },
       ];
       if (queryId) {
         userMatchConditions.push({ _id: queryId });
       }
 
       const users = await db.collection('Users').find({
-        $or: userMatchConditions
+        $or: userMatchConditions,
       }).toArray();
 
       if (users && users.length > 0) {
-        return users[0];
+        const clpiAccess = await this.resolveClpiAccessByAccountOrUser(db, users[0], null);
+        return {
+          ...users[0],
+          ...clpiAccess,
+        };
       }
 
       const accountMatchConditions: any[] = [
         { user_id: userId },
-        { username: userId }
+        { username: userId },
       ];
       if (queryId) {
         accountMatchConditions.push({ _id: queryId });
@@ -42,35 +78,35 @@ export class UsersService {
       const accountData = await db.collection('Accounts').aggregate([
         {
           $match: {
-            $or: accountMatchConditions
-          }
+            $or: accountMatchConditions,
+          },
         },
         {
           $addFields: {
             user_id_obj: {
               $convert: {
-                input: "$user_id",
-                to: "objectId",
+                input: '$user_id',
+                to: 'objectId',
                 onError: null,
-                onNull: null
-              }
-            }
-          }
+                onNull: null,
+              },
+            },
+          },
         },
         {
           $lookup: {
             from: 'Users',
             localField: 'user_id_obj',
             foreignField: '_id',
-            as: 'user_info'
-          }
+            as: 'user_info',
+          },
         },
         {
           $unwind: {
             path: '$user_info',
-            preserveNullAndEmptyArrays: true
-          }
-        }
+            preserveNullAndEmptyArrays: true,
+          },
+        },
       ]).toArray();
 
       if (!accountData || accountData.length === 0) {
@@ -78,6 +114,8 @@ export class UsersService {
       }
 
       const acc = accountData[0];
+      const clpiAccess = await this.resolveClpiAccessByAccountOrUser(db, acc.user_info, acc);
+
       return {
         _id: acc.user_info?._id || acc._id,
         user_id: acc.user_id,
@@ -90,6 +128,7 @@ export class UsersService {
         phone: acc.user_info?.phone || '',
         birthday: acc.user_info?.birthday || '',
         image_url: acc.user_info?.image_url || '',
+        ...clpiAccess,
       };
     } catch (error) {
       if (error instanceof NotFoundException) throw error;
@@ -157,10 +196,8 @@ export class UsersService {
     try {
       const { db } = await connectToDatabase();
 
-      // 🟢 1. Thu thập tất cả các định danh khả dĩ của tài khoản
       const candidates: string[] = [userId];
 
-      // Giải mã token nếu có trong header request
       const authHeader = req?.headers?.authorization;
       if (authHeader && authHeader.startsWith('Bearer ')) {
         try {
@@ -179,7 +216,6 @@ export class UsersService {
         candidates.push(String((dto as any).username));
       }
 
-      // 🟢 2. Xây dựng bộ điều kiện tìm kiếm đa năng cho Accounts
       const orConditions: any[] = [];
       const addedKeys = new Set<string>();
 
@@ -188,7 +224,6 @@ export class UsersService {
         if (!strC || addedKeys.has(strC)) return;
         addedKeys.add(strC);
 
-        // Khớp theo String
         orConditions.push({ username: strC });
         orConditions.push({ username: strC.toLowerCase() });
         orConditions.push({ _id: strC });
@@ -198,7 +233,6 @@ export class UsersService {
         orConditions.push({ student_id: strC });
         orConditions.push({ email: strC });
 
-        // Khớp theo ObjectId
         if (ObjectId.isValid(strC)) {
           const objId = new ObjectId(strC);
           orConditions.push({ _id: objId });
@@ -210,7 +244,6 @@ export class UsersService {
 
       let account = await db.collection('Accounts').findOne({ $or: orConditions });
 
-      // 🟢 3. Fallback: Nếu chưa thấy, tra cứu gián tiếp qua bảng Users
       if (!account) {
         const userOrConditions: any[] = [];
         candidates.filter(Boolean).forEach((c) => {
@@ -232,8 +265,8 @@ export class UsersService {
               { user_id: uId },
               { user_id: ObjectId.isValid(uId) ? new ObjectId(uId) : uId },
               ...(uSid ? [{ student_id: uSid }, { username: uSid }] : []),
-              ...(uName ? [{ username: uName }] : [])
-            ]
+              ...(uName ? [{ username: uName }] : []),
+            ],
           });
         }
       }
@@ -242,7 +275,6 @@ export class UsersService {
         throw new NotFoundException('Không tìm thấy tài khoản');
       }
 
-      // 🟢 4. Kiểm tra mật khẩu cũ (hỗ trợ cả bcrypt hash lẫn text thuần)
       const dbPassword = account.password || '';
       let isMatch = false;
 
@@ -256,15 +288,14 @@ export class UsersService {
         throw new BadRequestException('Mật khẩu hiện tại không chính xác');
       }
 
-      // 🟢 5. Hash mật khẩu mới bằng bcrypt và cập nhật
       const hashedPassword = await bcrypt.hash(newPassword, 10);
       await db.collection('Accounts').updateOne(
         { _id: account._id },
-        { 
-          $set: { 
-            password: hashedPassword, 
-            updatedAt: new Date().toISOString() 
-          } 
+        {
+          $set: {
+            password: hashedPassword,
+            updatedAt: new Date().toISOString(),
+          },
         }
       );
 

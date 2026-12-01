@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { connectToDatabase } from '../../lib/mongodb';
 import { ObjectId } from 'mongodb';
 
@@ -6,9 +6,21 @@ import { ObjectId } from 'mongodb';
 export class PermissionsService {
   private collectionName = 'Permissions';
 
-  async getAll() {
+  private normalizeScope(scope?: string): 'system' | 'clpi' {
+    return String(scope || '').trim().toLowerCase() === 'clpi' ? 'clpi' : 'system';
+  }
+
+  async getAll(scope?: string) {
     const { db } = await connectToDatabase();
-    return await db.collection(this.collectionName).find({}).sort({ order: 1 }).toArray();
+    const filter: any = {};
+
+    if (scope === 'clpi') {
+      filter.scope = 'clpi';
+    } else if (scope === 'system') {
+      filter.$or = [{ scope: 'system' }, { scope: { $exists: false } }, { scope: null }];
+    }
+
+    return await db.collection(this.collectionName).find(filter).sort({ order: 1 }).toArray();
   }
 
   async getById(id: string) {
@@ -16,12 +28,20 @@ export class PermissionsService {
     return await db.collection(this.collectionName).findOne({ _id: new ObjectId(id) });
   }
 
-  async create(data: { name: string; description?: string; order?: number; permissions?: string[] }) {
+  async create(data: {
+    name: string;
+    description?: string;
+    order?: number;
+    scope?: string;
+    permissions?: string[];
+  }) {
     const { db } = await connectToDatabase();
+    const scope = this.normalizeScope(data.scope);
     const newGroup = {
       name: data.name,
       description: data.description || '',
       order: Number(data.order) || 1,
+      scope,
       permissions: Array.isArray(data.permissions) ? data.permissions : [],
       createdAt: new Date(),
     };
@@ -36,7 +56,10 @@ export class PermissionsService {
     if (data.name !== undefined) updateDoc.name = data.name;
     if (data.description !== undefined) updateDoc.description = data.description;
     if (data.order !== undefined) updateDoc.order = Number(data.order);
-    if (data.permissions !== undefined) updateDoc.permissions = Array.isArray(data.permissions) ? data.permissions : [];
+    if (data.scope !== undefined) updateDoc.scope = this.normalizeScope(data.scope);
+    if (data.permissions !== undefined) {
+      updateDoc.permissions = Array.isArray(data.permissions) ? data.permissions : [];
+    }
 
     const result = await db.collection(this.collectionName).findOneAndUpdate(
       { _id: new ObjectId(id) },

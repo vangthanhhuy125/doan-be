@@ -19,8 +19,6 @@ import {
   ApproveEvaluationDto,
   CreateCycleDto,
   UpdateWeightsDto,
-  CreatePersonnelDto,
-  UpdatePersonnelDto,
   CreateWeightProfileDto,
 } from './clpi.dto';
 
@@ -34,6 +32,8 @@ export class ClpiService {
   private colRevisions = 'ClpiRevisionRequests';
   private colSettings = 'ClpiSettings';
   private colUsers = 'Users';
+  private colAccounts = 'Accounts';
+  private colPermissions = 'Permissions';
 
   private resolveUserInfo(
     req: any,
@@ -58,7 +58,7 @@ export class ClpiService {
           fullName = decoded.displayName || decoded.full_name || decoded.name || fullName;
           role = decoded.role || role;
         }
-      } catch (e) {}
+      } catch {}
     }
 
     return { userId, fullName, role };
@@ -140,6 +140,89 @@ export class ClpiService {
     };
   }
 
+  async getMyAccess(req: any) {
+    try {
+      const { db } = await connectToDatabase();
+      const { userId } = this.resolveUserInfo(req);
+
+      let groups: { id: string; name: string }[] = [];
+      let permissions: string[] = [];
+
+      if (userId) {
+        const conditions: any[] = [{ _id: userId }, { student_id: userId }, { username: userId }];
+        if (ObjectId.isValid(userId)) {
+          conditions.push({ _id: new ObjectId(userId) });
+        }
+
+        let accDoc: any = await db.collection(this.colAccounts).findOne({ $or: conditions });
+        let userDoc: any = await db.collection(this.colUsers).findOne({ $or: conditions });
+
+        if (!accDoc && userDoc) {
+          const uid = String(userDoc._id);
+          const accConds: any[] = [{ user_id: uid }, { nhan_su_id: uid }, { personnel_id: uid }];
+          if (ObjectId.isValid(uid)) {
+            const oid = new ObjectId(uid);
+            accConds.push({ user_id: oid }, { nhan_su_id: oid }, { personnel_id: oid });
+          }
+          if (userDoc.username) accConds.push({ username: userDoc.username });
+          accDoc = await db.collection(this.colAccounts).findOne({ $or: accConds });
+        }
+
+        const rawIds: any[] = [];
+        if (Array.isArray(accDoc?.clpi_group_ids)) rawIds.push(...accDoc.clpi_group_ids);
+        if (Array.isArray(accDoc?.clpiGroupIds)) rawIds.push(...accDoc.clpiGroupIds);
+        if (accDoc?.clpi_group_id) rawIds.push(accDoc.clpi_group_id);
+        if (accDoc?.clpiGroupId) rawIds.push(accDoc.clpiGroupId);
+        if (Array.isArray(userDoc?.clpi_group_ids)) rawIds.push(...userDoc.clpi_group_ids);
+        if (userDoc?.clpi_group_id) rawIds.push(userDoc.clpi_group_id);
+
+        const uniqueIds = Array.from(
+          new Set(rawIds.map((id) => String(id).trim()).filter(Boolean))
+        );
+
+        if (uniqueIds.length > 0) {
+          const gConds: any[] = [];
+          uniqueIds.forEach((gid) => {
+            gConds.push({ _id: gid }, { id: gid });
+            if (ObjectId.isValid(gid)) {
+              gConds.push({ _id: new ObjectId(gid) });
+            }
+          });
+
+          const groupDocs: any[] = await db
+            .collection(this.colPermissions)
+            .find({ $or: gConds })
+            .toArray();
+
+          groups = groupDocs.map((g: any) => ({
+            id: g._id.toString(),
+            name: g.name || '',
+          }));
+
+          permissions = Array.from(
+            new Set(
+              groupDocs.flatMap((g: any) => (Array.isArray(g.permissions) ? g.permissions : []))
+            )
+          );
+        }
+      }
+
+      return {
+        groupIds: groups.map((g) => g.id),
+        groupNames: groups.map((g) => g.name),
+        groups,
+        permissions,
+      };
+    } catch {
+      return {
+        groupIds: [],
+        groupNames: [],
+        groups: [],
+        permissions: [],
+      };
+    }
+  }
+  
   async getCurrentCycle() {
     try {
       const { db } = await connectToDatabase();
@@ -149,7 +232,7 @@ export class ClpiService {
 
       if (!cycle) return null;
       return { ...cycle, id: cycle._id.toString() };
-    } catch (e) {
+    } catch {
       throw new InternalServerErrorException('Lỗi tải thông tin chu kỳ CLPI');
     }
   }
@@ -175,7 +258,7 @@ export class ClpiService {
           totalOfficers: matchedOfficers,
         };
       });
-    } catch (e) {
+    } catch {
       throw new InternalServerErrorException('Lỗi lấy danh sách chu kỳ');
     }
   }
@@ -193,7 +276,7 @@ export class ClpiService {
       };
       const res = await db.collection(this.colCycles).insertOne(newCycle);
       return { success: true, id: res.insertedId.toString(), ...newCycle };
-    } catch (e) {
+    } catch {
       throw new InternalServerErrorException('Lỗi khởi tạo chu kỳ mới');
     }
   }
@@ -224,7 +307,9 @@ export class ClpiService {
       }
 
       const cycleIdStr = cycle._id.toString();
-      const evalCount = await db.collection(this.colEvaluations).countDocuments({ cycleId: cycleIdStr });
+      const evalCount = await db
+        .collection(this.colEvaluations)
+        .countDocuments({ cycleId: cycleIdStr });
       if (evalCount > 0) {
         throw new BadRequestException(
           `Không thể xóa chu kỳ đã có ${evalCount} hồ sơ đánh giá. Vui lòng dùng tính năng Khóa chu kỳ.`
@@ -291,9 +376,7 @@ export class ClpiService {
       const cycleId = cycle ? cycle.id || cycle._id.toString() : '';
       const evalDoc: any =
         userId && cycleId
-          ? await db
-              .collection(this.colEvaluations)
-              .findOne({ officerId: userId, cycleId })
+          ? await db.collection(this.colEvaluations).findOne({ officerId: userId, cycleId })
           : null;
 
       const pendingReports: any[] =
@@ -449,7 +532,7 @@ export class ClpiService {
               indicators: [],
             },
       };
-    } catch (e) {
+    } catch {
       throw new InternalServerErrorException('Lỗi tải dữ liệu Dashboard CLPI');
     }
   }
@@ -467,7 +550,7 @@ export class ClpiService {
         ...t,
         id: t._id.toString(),
       }));
-    } catch (e) {
+    } catch {
       throw new InternalServerErrorException('Lỗi tải danh sách công việc quản trị');
     }
   }
@@ -574,7 +657,7 @@ export class ClpiService {
         .toArray();
 
       return tasks.map((t: any) => ({ ...t, id: t._id.toString() }));
-    } catch (e) {
+    } catch {
       throw new InternalServerErrorException('Lỗi tải danh sách nhiệm vụ');
     }
   }
@@ -654,7 +737,7 @@ export class ClpiService {
         .updateOne(this.buildIdFilter(dto.taskId), { $inc: { evidenceCount: 1 } });
 
       return { ...newEvidence, id: result.insertedId.toString() };
-    } catch (e) {
+    } catch {
       throw new InternalServerErrorException('Lỗi lưu minh chứng công việc');
     }
   }
@@ -697,7 +780,10 @@ export class ClpiService {
       const report: any = userId
         ? await db
             .collection(this.colReports)
-            .findOne({ officerId: userId, reportingMonth: currentMonthStr }, { sort: { createdAt: -1 } })
+            .findOne(
+              { officerId: userId, reportingMonth: currentMonthStr },
+              { sort: { createdAt: -1 } }
+            )
         : null;
 
       if (report) {
@@ -736,7 +822,7 @@ export class ClpiService {
 
       const inserted = await db.collection(this.colReports).insertOne(newDraft);
       return { ...newDraft, _id: inserted.insertedId, id: inserted.insertedId.toString() };
-    } catch (e) {
+    } catch {
       throw new InternalServerErrorException('Lỗi tải báo cáo công tác tháng');
     }
   }
@@ -762,7 +848,7 @@ export class ClpiService {
         { upsert: true }
       );
       return { success: true, message: 'Đã lưu bản nháp' };
-    } catch (e) {
+    } catch {
       throw new InternalServerErrorException('Lỗi lưu nháp báo cáo tháng');
     }
   }
@@ -788,7 +874,7 @@ export class ClpiService {
         { upsert: true }
       );
       return { success: true, message: 'Nộp báo cáo công tác tháng thành công' };
-    } catch (e) {
+    } catch {
       throw new InternalServerErrorException('Lỗi nộp báo cáo tháng');
     }
   }
@@ -814,7 +900,7 @@ export class ClpiService {
         revisionDeadline: evaluation?.revisionDeadline || '',
         status: evaluation?.status || 'NOT_STARTED',
       };
-    } catch (e) {
+    } catch {
       throw new InternalServerErrorException('Lỗi tải dữ liệu tự đánh giá');
     }
   }
@@ -894,9 +980,7 @@ export class ClpiService {
       let evaluation: any = null;
 
       if (id && id !== 'current' && id !== 'eval_current') {
-        evaluation = await db
-          .collection(this.colEvaluations)
-          .findOne(this.buildIdFilter(id));
+        evaluation = await db.collection(this.colEvaluations).findOne(this.buildIdFilter(id));
       }
 
       if (!evaluation && req) {
@@ -983,10 +1067,7 @@ export class ClpiService {
         ceiScore: Number(evaluation.selfScores?.CEI || 0),
         sdiScore: Number(evaluation.selfScores?.SDI || 0),
         selfAssessmentText: latestReport?.selfAssessment || '',
-        difficultiesAndProposalText: [
-          latestReport?.difficulties,
-          latestReport?.supportProposal,
-        ]
+        difficultiesAndProposalText: [latestReport?.difficulties, latestReport?.supportProposal]
           .filter(Boolean)
           .join(' | '),
         timeline,
@@ -1028,7 +1109,7 @@ export class ClpiService {
         selfScore: Number(q.totalSelfClpi || 0),
         reviewerScore: q.finalClpiScore != null ? Number(q.finalClpiScore) : null,
       }));
-    } catch (e) {
+    } catch {
       throw new InternalServerErrorException('Lỗi tải danh sách hồ sơ chờ thẩm định');
     }
   }
@@ -1114,7 +1195,9 @@ export class ClpiService {
       const cycle = await this.getCurrentCycle();
       const cycleId = cycle ? cycle.id || cycle._id.toString() : '';
 
-      const userQuery: any = unitId ? { class: unitId } : {};
+      const userQuery: any = {};
+      if (unitId) userQuery.class = unitId;
+
       const users: any[] = await db.collection(this.colUsers).find(userQuery).toArray();
 
       const evalQuery: any = cycleId ? { cycleId } : {};
@@ -1200,7 +1283,7 @@ export class ClpiService {
         completedTasksRate,
         members,
       };
-    } catch (e) {
+    } catch {
       throw new InternalServerErrorException('Lỗi tải dữ liệu bảng điều khiển đơn vị');
     }
   }
@@ -1319,7 +1402,7 @@ export class ClpiService {
         },
         unitSummaries,
       };
-    } catch (e) {
+    } catch {
       throw new InternalServerErrorException('Lỗi tải Admin Dashboard CLPI');
     }
   }
@@ -1346,7 +1429,7 @@ export class ClpiService {
         })),
         total: 100,
       };
-    } catch (e) {
+    } catch {
       throw new InternalServerErrorException('Lỗi lấy cấu hình bộ chỉ số');
     }
   }
@@ -1365,7 +1448,7 @@ export class ClpiService {
         { upsert: true }
       );
       return { success: true, message: 'Đã cập nhật bảng phân bổ trọng số CLPI thành công' };
-    } catch (e) {
+    } catch {
       throw new InternalServerErrorException('Lỗi lưu cấu hình trọng số');
     }
   }
@@ -1396,7 +1479,7 @@ export class ClpiService {
         title: doc.title,
         weights: doc.weights,
       };
-    } catch (e) {
+    } catch {
       throw new InternalServerErrorException('Lỗi tạo bộ trọng số mới');
     }
   }
@@ -1414,88 +1497,6 @@ export class ClpiService {
     } catch (e) {
       if (e instanceof NotFoundException) throw e;
       throw new InternalServerErrorException('Lỗi xóa bộ trọng số');
-    }
-  }
-
-  async updatePersonnel(id: string, dto: UpdatePersonnelDto) {
-    try {
-      const { db } = await connectToDatabase();
-      const filter = this.buildIdFilter(id);
-
-      const updateFields: any = { updatedAt: new Date() };
-      if (dto.code !== undefined) updateFields.student_id = dto.code;
-      if (dto.name !== undefined) updateFields.full_name = dto.name;
-      if (dto.position !== undefined) {
-        updateFields.position = dto.position;
-        updateFields.positions = dto.position
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean);
-      }
-      if (dto.unit !== undefined) updateFields.class = dto.unit;
-      if (dto.role !== undefined) updateFields.clpiRole = dto.role;
-
-      const res = await db.collection(this.colUsers).updateOne(filter, { $set: updateFields });
-      if (res.matchedCount === 0) {
-        throw new NotFoundException('Không tìm thấy cán bộ để cập nhật');
-      }
-
-      return { success: true, message: 'Đã cập nhật thông tin và vai trò CLPI' };
-    } catch (e) {
-      if (e instanceof NotFoundException) throw e;
-      throw new InternalServerErrorException('Lỗi cập nhật thông tin cán bộ');
-    }
-  }
-
-  async getPersonnel() {
-    try {
-      const { db } = await connectToDatabase();
-      const users: any[] = await db.collection(this.colUsers).find({}).toArray();
-
-      return users.map((u: any) => {
-        const positions: string[] = Array.isArray(u.positions)
-          ? u.positions.filter(Boolean)
-          : u.position || u.chuc_vu
-          ? String(u.position || u.chuc_vu)
-              .split(',')
-              .map((s) => s.trim())
-              .filter(Boolean)
-          : [];
-
-        return {
-          id: u._id.toString(),
-          _id: u._id.toString(),
-          code: u.student_id || u.mssv || '',
-          name: u.full_name || u.name || '',
-          position: positions.join(', '),
-          positions,
-          unit: u.class || '',
-          role: u.clpiRole || 'Officer',
-        };
-      });
-    } catch (e) {
-      throw new InternalServerErrorException('Lỗi tải danh sách nhân sự');
-    }
-  }
-
-  async createPersonnel(dto: CreatePersonnelDto) {
-    try {
-      const { db } = await connectToDatabase();
-      const res = await db.collection(this.colUsers).insertOne({
-        student_id: dto.code,
-        full_name: dto.name,
-        position: dto.position,
-        positions: dto.position
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean),
-        class: dto.unit,
-        clpiRole: dto.role,
-        createdAt: new Date(),
-      });
-      return { success: true, id: res.insertedId.toString() };
-    } catch (e) {
-      throw new InternalServerErrorException('Lỗi thêm nhân sự');
     }
   }
 
@@ -1555,7 +1556,7 @@ export class ClpiService {
         topOfficers,
         quarterTrends,
       };
-    } catch (e) {
+    } catch {
       throw new InternalServerErrorException('Lỗi tải thống kê thi đua');
     }
   }

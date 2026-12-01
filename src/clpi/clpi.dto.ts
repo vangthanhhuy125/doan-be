@@ -354,50 +354,6 @@ export class UpdateWeightsDto {
   SDI!: number;
 }
 
-export class CreatePersonnelDto {
-  @IsNotEmpty()
-  @IsString()
-  code!: string;
-
-  @IsNotEmpty()
-  @IsString()
-  name!: string;
-
-  @IsNotEmpty()
-  @IsString()
-  position!: string;
-
-  @IsNotEmpty()
-  @IsString()
-  unit!: string;
-
-  @IsNotEmpty()
-  @IsString()
-  role!: string;
-}
-
-export class UpdatePersonnelDto {
-  @IsOptional()
-  @IsString()
-  code?: string;
-
-  @IsOptional()
-  @IsString()
-  name?: string;
-
-  @IsOptional()
-  @IsString()
-  position?: string;
-
-  @IsOptional()
-  @IsString()
-  unit?: string;
-
-  @IsOptional()
-  @IsString()
-  role?: string;
-}
-
 export class CreateWeightProfileDto {
   @IsNotEmpty({ message: 'Tên bộ trọng số không được để trống' })
   @IsString()
